@@ -1,0 +1,256 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User model - represents military personnel
+model User {
+  id                    Int       @id @default(autoincrement())
+  rg                    String    @unique @db.VarChar(20)
+  cpfEncrypted          String    @map("cpf_encrypted") @db.VarChar(255)
+  passwordHash          String    @map("password_hash") @db.VarChar(255)
+  name                  String    @db.VarChar(255)
+  matricula             String    @unique @db.VarChar(50)
+  role                  UserRole  @default(USER)
+  ala                   Ala
+  isFirstLogin          Boolean   @default(true) @map("is_first_login")
+  isLocked              Boolean   @default(false) @map("is_locked")
+  lockedUntil           DateTime? @map("locked_until")
+  failedLoginAttempts   Int       @default(0) @map("failed_login_attempts")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  // Relations
+  requestedPermutas     Permuta[]           @relation("RequesterPermutas")
+  substitutePermutas    Permuta[]           @relation("SubstitutePermutas")
+  homologatedPermutas   Permuta[]           @relation("HomologatedPermutas")
+  sessions              Session[]
+  auditLogs             AuditLog[]
+  notifications         Notification[]
+  permutaHistory        PermutaHistory[]
+  monthStatusChanges    MonthStatus[]
+  expedienteServices    ExpedienteService[]
+
+  @@index([rg])
+  @@index([role])
+  @@index([ala])
+  @@map("users")
+}
+
+enum UserRole {
+  SUPERADMIN
+  ADMIN
+  USER
+
+  @@map("user_role")
+}
+
+enum Ala {
+  ALA_1      @map("1")
+  ALA_2      @map("2")
+  ALA_3      @map("3")
+  ALA_4      @map("4")
+  EXPEDIENTE @map("expediente")
+
+  @@map("ala")
+}
+
+// Expediente configuration - defines work schedule for Expediente ala
+model ExpedienteConfig {
+  id                Int      @id @default(autoincrement())
+  weekdaysPerWeek   Int      @map("weekdays_per_week") // 3 or 4
+  servicesPerMonth  Int      @map("services_per_month") // 1 or 2
+  activeWeekdays    Int[]    @map("active_weekdays") // Array of weekday numbers (1=Monday, 5=Friday)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("expediente_config")
+}
+
+// Expediente services - tracks 24h services for Expediente users
+model ExpedienteService {
+  id          Int      @id @default(autoincrement())
+  userId      Int      @map("user_id")
+  serviceDate DateTime @map("service_date") @db.Date
+  year        Int
+  month       Int
+  isCompleted Boolean  @default(false) @map("is_completed")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  // Relations
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, year, month, serviceDate])
+  @@index([userId])
+  @@index([serviceDate])
+  @@index([year, month])
+  @@map("expediente_services")
+}
+
+// Permuta model - represents service exchange requests
+model Permuta {
+  id             Int           @id @default(autoincrement())
+  requesterId    Int           @map("requester_id")
+  substituteId   Int?          @map("substitute_id")
+  dateOut        DateTime      @map("date_out") @db.Date
+  dateIn         DateTime      @map("date_in") @db.Date
+  permutaType    PermutaType   @default(SERVICO_24H) @map("permuta_type")
+  status         PermutaStatus
+  documentUrl    String?       @map("document_url") @db.VarChar(500)
+  homologatedBy  Int?          @map("homologated_by")
+  homologatedAt  DateTime?     @map("homologated_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  // Relations
+  requester      User               @relation("RequesterPermutas", fields: [requesterId], references: [id])
+  substitute     User?              @relation("SubstitutePermutas", fields: [substituteId], references: [id])
+  homologator    User?              @relation("HomologatedPermutas", fields: [homologatedBy], references: [id])
+  history        PermutaHistory[]
+  notifications  Notification[]
+
+  @@index([requesterId])
+  @@index([substituteId])
+  @@index([status])
+  @@index([permutaType])
+  @@index([dateOut, dateIn])
+  @@map("permutas")
+}
+
+enum PermutaType {
+  SERVICO_24H @map("servico_24h")
+  EXPEDIENTE  @map("expediente")
+
+  @@map("permuta_type")
+}
+
+enum PermutaStatus {
+  PENDENTE_SUBSTITUTO                @map("Pendente de Substituto")
+  AGUARDANDO_ASSINATURA_SOLICITANTE  @map("Aguardando Assinatura Solicitante")
+  AGUARDANDO_ASSINATURA_SUBSTITUTO   @map("Aguardando Assinatura Substituto")
+  AGUARDANDO_HOMOLOGACAO             @map("Aguardando Homologação")
+  HOMOLOGADO                         @map("Homologado")
+  CANCELADO                          @map("Cancelado")
+
+  @@map("permuta_status")
+}
+
+// Permuta history - tracks all actions on a permuta
+model PermutaHistory {
+  id          Int      @id @default(autoincrement())
+  permutaId   Int      @map("permuta_id")
+  actorId     Int      @map("actor_id")
+  action      String   @db.VarChar(255)
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  // Relations
+  permuta Permuta @relation(fields: [permutaId], references: [id], onDelete: Cascade)
+  actor   User    @relation(fields: [actorId], references: [id])
+
+  @@index([permutaId])
+  @@index([createdAt(sort: Desc)])
+  @@map("permuta_history")
+}
+
+// Session model - manages user authentication sessions
+model Session {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  token     String   @unique @db.VarChar(500)
+  ipAddress String?  @map("ip_address") @db.VarChar(45)
+  userAgent String?  @map("user_agent") @db.Text
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// Audit log - records all critical system actions
+model AuditLog {
+  id          Int      @id @default(autoincrement())
+  userId      Int?     @map("user_id")
+  actionType  String   @map("action_type") @db.VarChar(50)
+  entityType  String?  @map("entity_type") @db.VarChar(50)
+  entityId    Int?     @map("entity_id")
+  description String   @db.Text
+  ipAddress   String?  @map("ip_address") @db.VarChar(45)
+  metadata    Json?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  // Relations
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([actionType])
+  @@index([createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+// Month status - tracks whether months are open or locked for permuta creation
+model MonthStatus {
+  id       Int              @id @default(autoincrement())
+  year     Int
+  month    Int
+  status   MonthStatusEnum
+  lockedBy Int?             @map("locked_by")
+  lockedAt DateTime?        @map("locked_at")
+
+  // Relations
+  locker User? @relation(fields: [lockedBy], references: [id])
+
+  @@unique([year, month])
+  @@index([year, month])
+  @@map("month_status")
+}
+
+enum MonthStatusEnum {
+  OPEN   @map("open")
+  LOCKED @map("locked")
+
+  @@map("month_status_enum")
+}
+
+// Notification model - user notifications for important events
+model Notification {
+  id                Int              @id @default(autoincrement())
+  userId            Int              @map("user_id")
+  message           String           @db.Text
+  type              NotificationType
+  isRead            Boolean          @default(false) @map("is_read")
+  relatedPermutaId  Int?             @map("related_permuta_id")
+  createdAt         DateTime         @default(now()) @map("created_at")
+
+  // Relations
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  relatedPermuta Permuta? @relation(fields: [relatedPermutaId], references: [id])
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+enum NotificationType {
+  PERMUTA_CREATED       @map("permuta_created")
+  SUBSTITUTE_ASSIGNED   @map("substitute_assigned")
+  SIGNATURE_REQUIRED    @map("signature_required")
+  HOMOLOGATED           @map("homologated")
+  ROLE_CHANGED          @map("role_changed")
+
+  @@map("notification_type")
+}
